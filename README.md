@@ -120,7 +120,8 @@ et uniquement pour les connecteurs activés :
 | `openrouter.ai` | usage OpenRouter |
 | `status.claude.com`, `status.openai.com`, `www.githubstatus.com`, `status.cursor.com` | surveillance de panne |
 
-Les identifiants sont lus là où les outils les rangent déjà : Trousseau,
+Les identifiants sont lus là où les outils les rangent déjà : Trousseau
+(l'entrée de Claude Code via `/usr/bin/security`, sans demande de mot de passe),
 `~/.codex/auth.json`, `~/.config/gh` et `~/.config/github-copilot`, la base
 locale de Cursor (lecture seule), `~/.claude/settings.json` pour z.ai. Les clés
 collées dans Pace et le jeton de « Se connecter avec GitHub » vont au Trousseau.

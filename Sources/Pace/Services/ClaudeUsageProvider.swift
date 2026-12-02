@@ -8,13 +8,15 @@ actor ClaudeUsageProvider: UsageProvider {
 
     private let session: URLSession
     private var cachedOrgUUID: String?
+    private var lastCredential: ClaudeOAuthCredential?
 
     init(session: URLSession = .shared) {
         self.session = session
     }
 
     func fetchUsage() async throws -> ProviderUsage {
-        if let credential = ClaudeTokenReader.read() {
+        if let credential = ClaudeTokenReader.read() ?? lastCredential {
+            lastCredential = credential
             return try await fetchOAuth(credential)
         }
         if let key = SecretStore.get(SecretAccount.claudeSessionKey) {
@@ -37,6 +39,7 @@ actor ClaudeUsageProvider: UsageProvider {
         case 200:
             return try map(data, plan: credential.subscriptionType, source: "Claude Code")
         case 401, 403:
+            lastCredential = nil
             throw ProviderError.unauthorized(hint: String(localized: "Token expired, run `claude` again"))
         case 429:
             throw ProviderError.rateLimited(retryAfter: retryAfter(response))

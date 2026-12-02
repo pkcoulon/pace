@@ -1,5 +1,4 @@
 import Foundation
-import Security
 import OSLog
 
 struct ClaudeOAuthCredential: Sendable {
@@ -8,35 +7,20 @@ struct ClaudeOAuthCredential: Sendable {
 }
 
 /// Lit le token OAuth déposé par Claude Code, sans jamais déclencher de prompt.
-/// Ordre : SecItemCopyMatching silencieux → `/usr/bin/security` (watchdog 3 s)
-/// → `~/.claude/.credentials.json`. Aucun token n'est loggé.
+/// Ordre : `/usr/bin/security` (watchdog 3 s) → `~/.claude/.credentials.json`.
+/// Aucun token n'est loggé.
 enum ClaudeTokenReader {
     static let service = "Claude Code-credentials"
     private static let logger = Logger(subsystem: "com.pierrickcoulon.Pace", category: "claude-token")
 
     /// Ordre choisi pour ne JAMAIS déclencher de dialogue d'accès au Trousseau :
     /// l'ACL de l'entrée `Claude Code-credentials` n'autorise que `/usr/bin/security`
-    /// (binaire Apple), donc on passe par lui d'abord ; puis le fichier ; et en
-    /// dernier recours `SecItemCopyMatching` en mode silencieux, qui échoue sans
-    /// prompt plutôt que d'afficher le dialogue d'ACL.
+    /// (binaire Apple), donc on passe par lui, puis par le fichier. Jamais de
+    /// `SecItemCopyMatching` : chaque refresh de Claude Code remet la liste de
+    /// partitions de l'entrée à `apple-tool:`, et le dialogue revient malgré
+    /// « Toujours autoriser » (`kSecUseAuthenticationUISkip` ne l'empêche pas).
     static func read() -> ClaudeOAuthCredential? {
-        fromSecurityCLI() ?? fromCredentialsFile() ?? fromKeychainAPI()
-    }
-
-    private static func fromKeychainAPI() -> ClaudeOAuthCredential? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-            kSecUseAuthenticationUI as String: kSecUseAuthenticationUISkip,
-        ]
-        var result: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else {
-            return nil
-        }
-        return parse(data)
+        fromSecurityCLI() ?? fromCredentialsFile()
     }
 
     private static func fromSecurityCLI() -> ClaudeOAuthCredential? {
@@ -52,19 +36,19 @@ enum ClaudeTokenReader {
             return nil
         }
         // Watchdog : sur macOS récent, `security` lancé depuis une app LSUIElement
-        // peut se bloquer sur l'autorisation Keychain. On attend sur un thread de fond.
-        let done = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .userInitiated).async {
-            task.waitUntilExit()
-            done.signal()
-        }
-        if done.wait(timeout: .now() + 3) == .timedOut {
-            task.terminate()
+        // peut se bloquer sur l'autorisation Keychain. On le tue au bout de 3 s ;
+        // le pipe est lu pendant l'exécution, sinon `security` bloque dès que sa
+        // sortie dépasse le tampon du pipe (~64 Ko).
+        let watchdog = DispatchWorkItem { task.terminate() }
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3, execute: watchdog)
+        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        task.waitUntilExit()
+        watchdog.cancel()
+        guard task.terminationReason == .exit else {
             logger.info("security read timed out")
             return nil
         }
         guard task.terminationStatus == 0 else { return nil }
-        let data = stdout.fileHandleForReading.readDataToEndOfFile()
         return parse(data)
     }
 
